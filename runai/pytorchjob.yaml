@@ -1,0 +1,144 @@
+# GitOps alternative to submit.sh: a plain Kubeflow PyTorchJob scheduled by
+# the Run:ai scheduler (schedulerName + runai/queue label). The legacy
+# run.ai/v2alpha1 TrainingWorkload/DistributedWorkload CRDs are deprecated
+# since Run:ai 2.18 — do not build on those.
+#
+#   kubectl apply -f runai/pytorchjob.yaml
+#
+# 1 master + 3 workers x 8 GPUs = 32 GPUs. Bare `torchrun` per pod is driven
+# by the operator-injected PET_* env vars (see submit.sh header).
+apiVersion: kubeflow.org/v1
+kind: PyTorchJob
+metadata:
+  name: fb-train-7b
+  namespace: runai-fb-train        # = runai-<project>
+  labels:
+    runai/queue: fb-train          # Run:ai project queue
+spec:
+  runPolicy:
+    cleanPodPolicy: None
+  pytorchReplicaSpecs:
+    Master:
+      replicas: 1
+      restartPolicy: OnFailure
+      template:
+        spec:
+          schedulerName: runai-scheduler
+          # NCCL over RoCE — pick one, or NCCL_IB_HCA below is inert in the
+          # pod's network namespace and NCCL silently falls back to TCP:
+          #  a) secondary RDMA network (NVIDIA Network Operator):
+          #     - pod annotation: k8s.v1.cni.cncf.io/networks: <rdma-network>
+          #     - resources:      rdma/rdma_shared_device_eth: 1  (name is cluster-specific)
+          #     - env:            NCCL_SOCKET_IFNAME=<secondary interface>
+          #  b) hostNetwork: true   (plus dnsPolicy: ClusterFirstWithHostNet)
+          containers:
+            - name: pytorch        # container name is mandated by the operator
+              image: registry.example.com/fb-train:latest
+              workingDir: /workspace/fb-train
+              command: ["torchrun", "train.py"]
+              args:
+                - --data-path
+                - /mnt/flashblade/datasets/fineweb-edu-4k
+                - --ckpt-dir
+                - /mnt/flashblade/checkpoints
+                - --run-name
+                - fb-train-7b
+                - --model-name
+                - Qwen/Qwen2.5-7B
+                - --from-scratch
+                - --micro-batch-size
+                - "2"
+                - --grad-accum
+                - "4"
+                - --gradient-checkpointing
+                - --deepspeed
+                - ds_configs/zero1.json
+              env:
+                - name: HF_HOME
+                  value: /mnt/flashblade/hf-cache
+                - name: HF_XET_HIGH_PERFORMANCE
+                  value: "1"
+                - name: NCCL_IB_HCA
+                  value: mlx5
+              resources:
+                requests:
+                  cpu: "32"
+                  memory: 256Gi
+                  nvidia.com/gpu: 8
+                limits:
+                  nvidia.com/gpu: 8
+              volumeMounts:
+                - name: flashblade
+                  mountPath: /mnt/flashblade
+                - name: shm
+                  mountPath: /dev/shm
+          volumes:
+            - name: flashblade
+              persistentVolumeClaim:
+                claimName: flashblade-training
+            - name: shm             # default 64MB /dev/shm kills DataLoader workers
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Gi
+    Worker:
+      replicas: 3
+      restartPolicy: OnFailure
+      template:
+        spec:
+          schedulerName: runai-scheduler
+          # NCCL over RoCE — pick one, or NCCL_IB_HCA below is inert in the
+          # pod's network namespace and NCCL silently falls back to TCP:
+          #  a) secondary RDMA network (NVIDIA Network Operator):
+          #     - pod annotation: k8s.v1.cni.cncf.io/networks: <rdma-network>
+          #     - resources:      rdma/rdma_shared_device_eth: 1  (name is cluster-specific)
+          #     - env:            NCCL_SOCKET_IFNAME=<secondary interface>
+          #  b) hostNetwork: true   (plus dnsPolicy: ClusterFirstWithHostNet)
+          containers:
+            - name: pytorch
+              image: registry.example.com/fb-train:latest
+              workingDir: /workspace/fb-train
+              command: ["torchrun", "train.py"]
+              args:
+                - --data-path
+                - /mnt/flashblade/datasets/fineweb-edu-4k
+                - --ckpt-dir
+                - /mnt/flashblade/checkpoints
+                - --run-name
+                - fb-train-7b
+                - --model-name
+                - Qwen/Qwen2.5-7B
+                - --from-scratch
+                - --micro-batch-size
+                - "2"
+                - --grad-accum
+                - "4"
+                - --gradient-checkpointing
+                - --deepspeed
+                - ds_configs/zero1.json
+              env:
+                - name: HF_HOME
+                  value: /mnt/flashblade/hf-cache
+                - name: HF_XET_HIGH_PERFORMANCE
+                  value: "1"
+                - name: NCCL_IB_HCA
+                  value: mlx5
+              resources:
+                requests:
+                  cpu: "32"
+                  memory: 256Gi
+                  nvidia.com/gpu: 8
+                limits:
+                  nvidia.com/gpu: 8
+              volumeMounts:
+                - name: flashblade
+                  mountPath: /mnt/flashblade
+                - name: shm
+                  mountPath: /dev/shm
+          volumes:
+            - name: flashblade
+              persistentVolumeClaim:
+                claimName: flashblade-training
+            - name: shm
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Gi

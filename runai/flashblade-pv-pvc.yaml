@@ -1,0 +1,46 @@
+# FlashBlade//S NFS-over-RDMA as a Kubernetes PersistentVolume for Run:ai
+# workloads. The mount is performed by kubelet in the NODE's kernel, so the
+# RDMA mount options work exactly as on bare metal — the node needs the same
+# prerequisites (ConnectX-5+, MOFED, rpcrdma; see ../DEPLOYMENT.md section 1-2).
+# Pods then simply see a mounted filesystem.
+#
+#   kubectl apply -f runai/flashblade-pv-pvc.yaml
+#
+# Adjust: server (FlashBlade data VIP), path (export), namespace (Run:ai
+# creates one namespace per project, named runai-<project>).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: flashblade-training
+spec:
+  capacity:
+    storage: 100Ti           # informational for NFS — set to the FS size
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""       # static binding, no dynamic provisioner
+  mountOptions:
+    - vers=3                 # RDMA is NFSv3-only on FlashBlade
+    - proto=rdma
+    - port=20049
+    - nconnect=16
+    - hard
+    # TCP fallback for nodes without RDMA: replace proto=rdma,port=20049
+    # with proto=tcp.
+  nfs:
+    server: 192.0.2.10       # FlashBlade data VIP
+    path: /training          # FlashBlade filesystem export
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: flashblade-training
+  namespace: runai-fb-train  # = runai-<project name>
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: ""
+  volumeName: flashblade-training
+  resources:
+    requests:
+      storage: 100Ti
